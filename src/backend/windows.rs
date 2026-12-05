@@ -43,6 +43,13 @@ struct PhysicalMonitor {
     description: [u16; 128],
 }
 
+#[cfg(test)]
+#[path = "windows_test_api.rs"]
+mod test_api;
+#[cfg(test)]
+use test_api::*;
+
+#[cfg(not(test))]
 #[link(name = "user32")]
 unsafe extern "system" {
     fn EnumDisplayMonitors(
@@ -59,6 +66,7 @@ unsafe extern "system" {
         flags: u32,
     ) -> i32;
 }
+#[cfg(not(test))]
 #[link(name = "dxva2")]
 unsafe extern "system" {
     fn GetNumberOfPhysicalMonitorsFromHMONITOR(monitor: Handle, count: *mut u32) -> i32;
@@ -86,6 +94,8 @@ unsafe extern "system" {
 
 // Store an opaque handle token, never a borrowed pointer to Rust memory. Moving
 // this owning wrapper into the single DDC worker is safe; it is not Clone/Copy.
+// DXVA2 physical-monitor tokens can be zero. Ownership comes from a successful
+// acquisition, not from applying kernel HANDLE/null-sentinel rules to the token.
 struct OwnedMonitor(isize);
 impl OwnedMonitor {
     fn raw(&self) -> Handle {
@@ -125,7 +135,7 @@ impl Backend for WindowsBackend {
                 Ok(Some(candidate)) => candidate,
                 Ok(None) => continue,
                 Err(error) => {
-                    log::warn!("Skipping a Windows monitor: {error}");
+                    log::warn!("Skipping Windows HMONITOR {token:#x}: {error}");
                     continue;
                 }
             };
@@ -332,18 +342,20 @@ fn candidate(logical: Handle) -> Result<Option<(String, String, OwnedMonitor)>, 
     } else {
         return Err(BackendError::new("No persistent monitor device path"));
     };
+    let display = wide(&info.device);
     let mut record = PhysicalMonitor {
         handle: ptr::null_mut(),
         description: [0; 128],
     };
     if unsafe { GetPhysicalMonitorsFromHMONITOR(logical, 1, &mut record) } == 0 {
-        return Err(win_error("GetPhysicalMonitorsFromHMONITOR"));
+        return Err(BackendError::new(format!(
+            "{}; display={display}, path={path}",
+            win_error("GetPhysicalMonitorsFromHMONITOR")
+        )));
     }
-    if record.handle.is_null() {
-        return Err(BackendError::new(
-            "DXVA2 returned a null physical monitor handle",
-        ));
-    }
+    // The BOOL return above determines acquisition success. Some drivers return
+    // physical token 0 for a working monitor; pass it unchanged to VCP and destroy
+    // calls. A failed VCP operation is reported as an unreadable control instead.
     let handle = OwnedMonitor(record.handle as isize);
     let mut name = wide(&record.description);
     if name.is_empty() {
@@ -352,6 +364,11 @@ fn candidate(logical: Handle) -> Result<Option<(String, String, OwnedMonitor)>, 
     if name.is_empty() {
         name = "Monitor".into();
     }
+    log::debug!(
+        "Acquired DDC/CI monitor: display={display}, logical={:#x}, physical={:#x}, name={name:?}, path={path}",
+        logical as usize,
+        record.handle as usize
+    );
     Ok(Some((path, name, handle)))
 }
 fn capability_string(handle: &OwnedMonitor) -> Result<String, BackendError> {
@@ -404,5 +421,56 @@ mod tests {
         assert_eq!(size_of::<MonitorInfo>(), 104);
         assert_eq!(size_of::<DisplayDevice>(), 840);
         assert_eq!(size_of::<PhysicalMonitor>(), size_of::<Handle>() + 256);
+    }
+
+    #[test]
+    fn zero_physical_token_is_readable_writable_and_released_after_rescan() {
+        test_api::reset();
+        let mut backend = WindowsBackend::new();
+        let first = backend.enumerate().unwrap();
+        assert_eq!(first.len(), 2);
+        let zero_id = first
+            .iter()
+            .find(|monitor| monitor.name == "Test monitor 1")
+            .unwrap()
+            .id
+            .clone();
+        assert_eq!(backend.monitors[&zero_id].handle.0, 0);
+        assert!(first.iter().all(|m| m.capabilities.brightness));
+        assert_eq!(
+            backend.read(&zero_id, Feature::Brightness).unwrap().current,
+            15
+        );
+        backend.write(&zero_id, Feature::Brightness, 25).unwrap();
+        assert_eq!(
+            backend.read(&zero_id, Feature::Brightness).unwrap().current,
+            25
+        );
+
+        let next = backend.enumerate().unwrap();
+        assert_eq!(first, next); // PnP identity is independent of physical tokens.
+        assert_eq!(test_api::destroyed(), vec![0, 1]);
+        for monitor in next {
+            assert!(backend.read(&monitor.id, Feature::Brightness).is_ok());
+        }
+        drop(backend);
+        assert_eq!(test_api::destroyed(), vec![0, 1, 2, 3]);
+        assert_eq!(test_api::live_handles(), 0);
+    }
+
+    #[test]
+    fn failed_native_acquisition_is_not_a_zero_token_success() {
+        test_api::reset();
+        test_api::fail_acquisition_for(1);
+        let mut backend = WindowsBackend::new();
+        let monitors = backend.enumerate().unwrap();
+        assert_eq!(monitors.len(), 1);
+        assert_eq!(monitors[0].name, "Test monitor 2");
+        // The successful second monitor receives token zero. The failed first
+        // call's untouched zero output was never wrapped or destroyed.
+        assert_eq!(backend.monitors[&monitors[0].id].handle.0, 0);
+        assert!(backend.read(&monitors[0].id, Feature::Brightness).is_ok());
+        drop(backend);
+        assert_eq!(test_api::destroyed(), vec![0]);
     }
 }

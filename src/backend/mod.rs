@@ -1,7 +1,7 @@
 use crate::model::{Feature, MonitorDescriptor, RawValue};
 
 pub mod mock;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 pub mod windows;
 
 #[derive(Debug, thiserror::Error)]

@@ -13,6 +13,8 @@ El encendido por DDC/CI depende del monitor: si al apagarse deja de aceptar este
 
 ## Ejecutar en Windows
 
+La versión 0.1.1 corrige la omisión de pantallas cuyo identificador físico DXVA2 es `0`, aun cuando Windows había confirmado la adquisición. Ese valor se acepta y se comprueba mediante lecturas DDC/CI. No hace falta borrar configuración ni estado al actualizar. Véase la [prueba de regresión de enumeración](docs/WINDOWS_VALIDATION.md#regresión-de-enumeración-y-reinicio-011).
+
 Requisitos: Windows 10/11 x64, controlador gráfico operativo, monitores con DDC/CI habilitado en su menú y un broker MQTT. Docks, adaptadores y KVM también deben transportar DDC/CI. El ejecutable no requiere Rust ni .NET instalados.
 
 En PowerShell:
