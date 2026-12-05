@@ -69,7 +69,7 @@ mosquitto_pub -h <broker> -q 1 -t 'displaymqtt/<instance>/monitors/<monitor>/bri
 
 ## Why
 
-<!-- TODO: 2 to 5 sentences in your own words. What you wanted to do, what the existing options lacked. -->
+I wanted a way to turn my monitors on and off remotely while watching shows and movies. With a Home Assistant automation I can switch off my secondary monitors, which removes distractions and makes it feel a lot more cinematic. It also makes it easy to change brightness and contrast when I'm watching from a distance.
 
 ## More docs
 
