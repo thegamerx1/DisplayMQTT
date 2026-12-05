@@ -19,7 +19,16 @@ It's a small Windows program that talks to your screens over DDC/CI and to Home 
 
 You need Windows 10/11 x64, monitors with DDC/CI turned on in their menu, and an MQTT broker.
 
-1. Download the ZIP from [Releases](https://github.com/thegamerx1/DisplayMQTT/releases) and unzip it.
+1. Get it in one of two ways:
+
+   - Download the ZIP from [Releases](https://github.com/thegamerx1/DisplayMQTT/releases) and unzip it.
+   - Or install it with [Scoop](https://scoop.sh):
+
+     ```powershell
+     scoop bucket add thegamerx1 https://github.com/thegamerx1/scoop_bucket
+     scoop install thegamerx1/displaymqtt
+     ```
+
 2. Create the config and fill in your broker details (`BrokerHost`, `BrokerPort`, `Username`, `Password`):
 
    ```powershell
