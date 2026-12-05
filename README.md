@@ -208,6 +208,8 @@ python3 tests/mqtt_smoke.py
 python3 tests/mqtt_faults.py
 ```
 
+Si el Mosquitto instalado está limitado por AppArmor y no puede abrir su configuración en `/tmp`, `mqtt_smoke.py` admite `--broker-config-dir RUTA`. El workflow crea una carpeta privada del usuario del runner bajo `/etc/mosquitto/conf.d/`, ruta permitida por el [perfil de AppArmor](https://gitlab.com/apparmor/apparmor/-/blob/master/profiles/apparmor.d/mosquitto). Sólo la configuración temporal del broker se guarda allí; la configuración, estado y logs del agente siguen en su directorio temporal privado. El broker usa un puerto aleatorio en `127.0.0.1`, sin persistencia. No se modifica la política de AppArmor ni el servicio instalado.
+
 La simulación no se selecciona automáticamente. Una ejecución nativa desde Linux produce un error explicativo. [Arquitectura](docs/ARCHITECTURE.md) y [validación física pendiente](docs/WINDOWS_VALIDATION.md).
 
 ## Límites de compatibilidad

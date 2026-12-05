@@ -30,7 +30,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y mosquitto openssl
-          python3 tests/mqtt_smoke.py
+          # Packaged Mosquitto's AppArmor profile allows config files here,
+          # while the runner's /tmp and workspace paths may be denied.
+          broker_config_root=$(sudo mktemp -d /etc/mosquitto/conf.d/displaymqtt-ci.XXXXXX)
+          trap 'sudo rmdir -- "$broker_config_root"' EXIT
+          sudo chown "$(id -u):$(id -g)" "$broker_config_root"
+          python3 tests/mqtt_smoke.py --broker-config-dir "$broker_config_root"
           python3 tests/mqtt_faults.py
       - name: Build Windows release
         if: runner.os == 'Windows'

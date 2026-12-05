@@ -139,14 +139,46 @@ def stop(process, force=False):
         process.wait(timeout=12)
 
 
+def start_broker(executable, config_path, log, port, timeout=5):
+    process = subprocess.Popen([executable, "-c", str(config_path)], stdout=log, stderr=subprocess.STDOUT)
+    try:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            code = process.poll()
+            if code is not None:
+                raise RuntimeError(
+                    f"Broker exited with code {code}; config={config_path}. "
+                    "If the installed Mosquitto is confined by AppArmor, use "
+                    "--broker-config-dir with a writable directory under /etc/mosquitto/conf.d/."
+                )
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=0.1):
+                    return process
+            except OSError:
+                time.sleep(0.05)
+        raise TimeoutError(f"Broker listener not ready on 127.0.0.1:{port}; config={config_path}")
+    except BaseException:
+        # Ownership is still here until return. The caller cannot clean up a
+        # broker that failed readiness before its Popen object was returned.
+        stop(process, force=True)
+        raise
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", type=Path, default=Path("target/debug/displaymqtt"))
     parser.add_argument("--mosquitto", default="mosquitto")
+    parser.add_argument(
+        "--broker-config-dir", type=Path,
+        help="Writable parent for the broker's temporary config directory. On confined Ubuntu installs, use a private directory under /etc/mosquitto/conf.d/.",
+    )
     args = parser.parse_args()
     binary = str(args.binary.resolve())
     broker = agent = observer = None
-    with tempfile.TemporaryDirectory(prefix="displaymqtt-integration-") as temporary:
+    with (
+        tempfile.TemporaryDirectory(prefix="displaymqtt-integration-") as temporary,
+        tempfile.TemporaryDirectory(prefix="displaymqtt-broker-", dir=args.broker_config_dir) as broker_temporary,
+    ):
         directory = Path(temporary)
         config_path = directory / "config.json"
         subprocess.run([binary, "--config", str(config_path), "--init"], check=True, stdout=subprocess.DEVNULL)
@@ -154,7 +186,9 @@ def main():
         port = unused_port()
         config.update(BrokerHost="127.0.0.1", BrokerPort=port, InstanceId="integration-pc", BaseTopic="displaymqtt-tests", DiscoveryPrefix="homeassistant-tests", HomeAssistantStatusTopic="ha-tests/status", KeepAliveSeconds=15, ReconnectMaxSeconds=2, PollIntervalMs=1000, RescanIntervalSeconds=5)
         config_path.write_text(json.dumps(config))
-        broker_config = directory / "mosquitto.conf"
+        # Keep the broker config separate from private agent files. Packaged
+        # Mosquitto may be confined to /etc/mosquitto/conf.d/** by AppArmor.
+        broker_config = Path(broker_temporary) / "mosquitto.conf"
         broker_config.write_text(f"listener {port} 127.0.0.1\nallow_anonymous true\npersistence false\n")
         broker_log = (directory / "broker.log").open("w+")
         agent_log = (directory / "agent.log").open("w+")
@@ -162,23 +196,11 @@ def main():
         monitor = base + "/monitors/monitor-simulated"
         discovery = "homeassistant-tests/device/displaymqtt-integration-pc-monitor-simulated/config"
 
-        def start_broker():
-            process = subprocess.Popen([args.mosquitto, "-c", str(broker_config)], stdout=broker_log, stderr=subprocess.STDOUT)
-            deadline = time.monotonic() + 5
-            while time.monotonic() < deadline:
-                assert process.poll() is None, "Broker failed to start"
-                try:
-                    with socket.create_connection(("127.0.0.1", port), timeout=0.1):
-                        return process
-                except OSError:
-                    time.sleep(0.05)
-            raise AssertionError("Broker listener not ready")
-
         def start_agent():
             return subprocess.Popen([binary, "--config", str(config_path), "--simulate"], stdout=agent_log, stderr=subprocess.STDOUT, env={**os.environ, "RUST_LOG": "info"})
 
         try:
-            broker = start_broker()
+            broker = start_broker(args.mosquitto, broker_config, broker_log, port)
             observer = Client(port)
             observer.publish(monitor + "/brightness/set", "99", retain=True)
             agent = start_agent()
@@ -219,7 +241,7 @@ def main():
             broker = None
             time.sleep(0.3)
             assert agent.poll() is None, "Agent exited during broker outage"
-            broker = start_broker()  # persistence=false: all retained data is gone
+            broker = start_broker(args.mosquitto, broker_config, broker_log, port)  # persistence=false: all retained data is gone
             observer = Client(port)
             observer.wait(base + "/status", lambda p: p == b"online")
             observer.wait(monitor + "/brightness", lambda p: p == b"61")
